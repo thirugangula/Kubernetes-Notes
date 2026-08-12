@@ -1,0 +1,115 @@
+Scenario #1: Zombie Pods Causing NodeDrain to Hang
+Summary: Node drain stuck indefinitely due to unresponsive terminating pod.
+
+What Happened:
+A pod with a custom finalizer never completed termination, blocking kubectl drain. Even after the pod was marked for deletion, the API server kept waiting because the finalizer wasn’t removed.
+
+Diagnosis Steps:
+Checked kubectl get pods --all-namespaces -o wide to find lingering pods.
+Found pod stuck in Terminating state for over 20 minutes.
+Used kubectl describe pod to identify the presence of a custom finalizer.
+Investigated controller logs managing the finalizer – the controller had crashed.
+Root Cause:
+Finalizer logic was never executed because its controller was down, leaving the pod undeletable.
+
+Fix/Workaround:
+kubectl patch pod  -p '{"metadata":{"finalizers":[]}}' --type=merge
+Lessons Learned:
+Finalizers should have timeout or fail-safe logic.
+
+How to Avoid:
+Avoid finalizers unless absolutely necessary.
+Add monitoring for stuck Terminating pods.
+Implement retry/timeout logic in finalizer controllers.
+
+Scenario #2: API Server Crash Due to Excessive CRD Writes
+Summary: API server crashed due to flooding by a malfunctioning controller creating too many custom resources.
+What Happened:
+A bug in a controller created thousands of Custom Resources (CRs) in a tight reconciliation loop. Etcd was flooded, leading to slow writes, and the API server eventually became non-responsive.
+
+Diagnosis Steps:
+API latency increased, leading to 504 Gateway Timeout errors in kubectl.
+Used kubectl get crds | wc -l to list all CRs.
+Analyzed controller logs – found infinite reconcile on a specific CR type.
+etcd disk I/O was maxed.
+Root Cause:
+Bad logic in reconcile loop: create was always called regardless of the state, creating resource floods.
+
+Fix/Workaround:
+• Scaled the controller to 0 replicas.
+• Manually deleted thousands of stale CRs using batch deletion.
+Lessons Learned:
+Always test reconcile logic in a sandboxed cluster.
+
+How to Avoid:
+Implement create/update guards in reconciliation.
+Add Prometheus alert for high CR count.
+
+Scenario #3: Node Not Rejoining After Reboot
+Summary: A rebooted node failed to rejoin the cluster due to kubelet identity mismatch.
+What Happened:
+After a kernel upgrade and reboot, a node didn’t appear in kubectl get nodes. The kubelet logs showed registration issues.
+
+Diagnosis Steps:
+Checked system logs and kubelet logs.
+Noticed --hostname-override didn't match the node name registered earlier.
+kubectl get nodes -o wide showed old hostname; new one mismatched due to DHCP/hostname change.
+Root Cause:
+Kubelet registered with a hostname that no longer matched its node identity in the cluster.
+
+Fix/Workaround:
+• Re-joined the node using correct --hostname-override.
+• Cleaned up stale node entry from the cluster.
+Lessons Learned:
+Node identity must remain consistent across reboots.
+
+How to Avoid:
+Set static hostnames and IPs.
+Use consistent cloud-init or kubeadm configuration.
+
+Scenario #4: Etcd Disk Full Causing API Server Timeout
+Summary: etcd ran out of disk space, making API server unresponsive.
+What Happened:
+The cluster started failing API requests. Etcd logs showed disk space errors, and API server logs showed failed storage operations.
+
+Diagnosis Steps:
+Used df -h on etcd nodes — confirmed disk full.
+Reviewed /var/lib/etcd – excessive WAL and snapshot files.
+Used etcdctl to assess DB size.
+Root Cause:
+Lack of compaction and snapshotting caused disk to fill up with historical revisions and WALs.
+
+Fix/Workaround:
+bash
+CopyEdit
+etcdctl compact 
+etcdctl defrag
+• Cleaned logs, snapshots, and increased disk space temporarily.
+Lessons Learned:
+etcd requires periodic maintenance.
+
+How to Avoid:
+Enable automatic compaction.
+Monitor disk space usage of etcd volumes.
+
+Scenario #5: Misconfigured Taints Blocking Pod Scheduling
+Summary: Critical workloads weren’t getting scheduled due to incorrect node taints.
+What Happened:
+A user added taints (NoSchedule) to all nodes to isolate their app, but forgot to include tolerations in workloads. Other apps stopped working.
+
+Diagnosis Steps:
+Pods stuck in Pending state.
+Used kubectl describe pod – reason: no nodes match tolerations.
+Inspected node taints via kubectl describe node.
+Root Cause:
+Lack of required tolerations on most workloads.
+
+Fix/Workaround:
+• Removed the inappropriate taints.
+• Re-scheduled workloads.
+Lessons Learned:
+Node taints must be reviewed cluster-wide.
+
+How to Avoid:
+Educate teams on node taints and tolerations.
+Restrict RBAC for node mutation.
